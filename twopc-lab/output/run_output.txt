@@ -142,15 +142,9 @@ SCENARIO S4: Participant too slow: timing failure -> timeout           [Tx 104]
 [COORD] No vote from P2 (timeout) -> treated as VOTE_ABORT
 [P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
 [COORD] Vote missing (timeout/crash) -> Log GLOBAL_ABORT
-[P1] Tx 104 in READY without decision -> termination protocol: ask COORD, then peers
-[P2] Tx 104 in READY without decision -> termination protocol: ask COORD, then peers
 [COORD] Multicast GLOBAL_ABORT
-[COORD] Participant P1 asks about Tx 104 -> reply ABORT
-[COORD] Participant P2 asks about Tx 104 -> reply ABORT
-[P1] Learned ABORT from COORD -> Log GLOBAL_ABORT -> Rollback
-[P1] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
-[P2] Learned ABORT from COORD -> Log GLOBAL_ABORT -> Rollback
-[P2] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
+[P1] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
+[P2] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
 [P3] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
 [SYSTEM] Tx 104 Aborted Cleanly.
   [CHECK PASS] MUST   coordinator times out on P2 and decides GLOBAL_ABORT
@@ -265,8 +259,8 @@ SCENARIO S7: Coordinator crashes in WAIT -> BLOCKED -> presumed abort  [Tx 107]
 [P1] Tx 107 in READY without decision -> termination protocol: ask COORD, then peers
 [P2] Tx 107 in READY without decision -> termination protocol: ask COORD, then peers
 [P3] Tx 107 in READY without decision -> termination protocol: ask COORD, then peers
-[P2] BLOCKED Tx 107 [COORD=timeout, P1=READY, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
 [P1] BLOCKED Tx 107 [COORD=timeout, P2=READY, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+[P2] BLOCKED Tx 107 [COORD=timeout, P1=READY, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
 [P3] BLOCKED Tx 107 [COORD=timeout, P1=READY, P2=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
   [CHECK PASS] MUST   P1,P2,P3 are all BLOCKED in READY (COORD unreachable, peers READY)
   [CHECK PASS] NEVER  any participant decides alone while blocked (unsafe)
@@ -276,17 +270,11 @@ SCENARIO S7: Coordinator crashes in WAIT -> BLOCKED -> presumed abort  [Tx 107]
 [SYSTEM] Rebooting COORD ...
 [COORD] REBOOT -> scan WAL (1 record(s))
 [COORD]   Tx 107: START_2PC found but no decision -> Log GLOBAL_ABORT (safe: nobody learned a decision)
-[COORD] Participant P1 asks about Tx 107 -> reply ABORT
-[COORD] Participant P2 asks about Tx 107 -> reply ABORT
-[COORD] Participant P3 asks about Tx 107 -> reply ABORT
-[P2] Learned ABORT from COORD -> Log GLOBAL_ABORT -> Rollback
-[P1] Learned ABORT from COORD -> Log GLOBAL_ABORT -> Rollback
-[P3] Learned ABORT from COORD -> Log GLOBAL_ABORT -> Rollback
-[P1] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
+[P1] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
 [COORD] Re-transmit GLOBAL_ABORT -> P1: ACK
-[P2] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
+[P2] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
 [COORD] Re-transmit GLOBAL_ABORT -> P2: ACK
-[P3] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
+[P3] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
 [COORD] Re-transmit GLOBAL_ABORT -> P3: ACK
 [SYSTEM] Tx 107 Aborted Cleanly.
   [CHECK PASS] MUST   reboot: coordinator logs GLOBAL_ABORT (presumed abort) and notifies everybody
@@ -329,11 +317,16 @@ SCENARIO S8: Coordinator crashes in COMMIT -> BLOCKED -> re-transmit   [Tx 108]
 [SYSTEM] Rebooting COORD ...
 [COORD] REBOOT -> scan WAL (2 record(s))
 [COORD]   Tx 108: GLOBAL_COMMIT in log, no END_TX -> re-transmit decision to participants
-[P1] Recv GLOBAL_COMMIT -> Commit (apply {'acct_A': 900}) -> Reply ACK
+[COORD] Participant P3 asks about Tx 108 -> reply COMMIT
+[P3] Learned COMMIT from COORD -> Log GLOBAL_COMMIT -> Commit (apply {'audit_log': 'transfer-108'})
+[COORD] Participant P2 asks about Tx 108 -> reply COMMIT
+[P2] Learned COMMIT from COORD -> Log GLOBAL_COMMIT -> Commit (apply {'acct_B': 1100})
+[P1] Learned COMMIT from P2 -> Log GLOBAL_COMMIT -> Commit (apply {'acct_A': 900})
+[P1] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
 [COORD] Re-transmit GLOBAL_COMMIT -> P1: ACK
-[P2] Recv GLOBAL_COMMIT -> Commit (apply {'acct_B': 1100}) -> Reply ACK
+[P2] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
 [COORD] Re-transmit GLOBAL_COMMIT -> P2: ACK
-[P3] Recv GLOBAL_COMMIT -> Commit (apply {'audit_log': 'transfer-108'}) -> Reply ACK
+[P3] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
 [COORD] Re-transmit GLOBAL_COMMIT -> P3: ACK
 [SYSTEM] Tx 108 Committed Cleanly.
   [CHECK PASS] MUST   reboot: coordinator re-transmits GLOBAL_COMMIT -> all COMMIT, END_TX
@@ -367,8 +360,8 @@ SCENARIO S9: 2PC blocking flaw: coordinator + participant both down    [Tx 109]
 [P1] *** CRASH at simultaneous failure (slide 33) *** (volatile state lost, WAL on disk survives)
 [P2] Tx 109 in READY without decision -> termination protocol: ask COORD, then peers
 [P3] Tx 109 in READY without decision -> termination protocol: ask COORD, then peers
-[P2] BLOCKED Tx 109 [COORD=timeout, P1=unreachable, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
 [P3] BLOCKED Tx 109 [COORD=timeout, P1=unreachable, P2=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+[P2] BLOCKED Tx 109 [COORD=timeout, P1=unreachable, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
   [CHECK PASS] MUST   P2,P3 BLOCKED: COORD unreachable, P1 unreachable, other peer READY
   [CHECK PASS] MUST   P2,P3 still READY after 1.5s more, holding locks (blocking is indefinite)
   [CHECK PASS] NEVER  P2/P3 ABORT (P1 may already have committed)
@@ -429,4 +422,4 @@ SUMMARY
   S9   PASS  11/11 checks   2PC blocking flaw: coordinator + participant both down    [Tx 109]
   S10  PASS   6/6  checks   WAL unit tests: fsync, torn write, CRC, auditor           [no tx]
 
-  TOTAL: 85/85 checks passed in 24.5s -> ALL PASS
+  TOTAL: 85/85 checks passed in 22.0s -> ALL PASS
