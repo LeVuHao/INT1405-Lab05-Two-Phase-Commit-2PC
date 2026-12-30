@@ -61,5 +61,22 @@ python -m unittest discover -s tests -v
 ### 5. Ảnh chụp màn hình kết quả chạy chương trình
 ![Kết quả chạy chương trình Lab 05](screenshots/demo_output.png)
 
-- Log đầy đủ của lần chạy kiểm thử gần nhất được lưu tại: [`twopc-lab/output/run_output.txt`](twopc-lab/output/run_output.txt)
-- Báo cáo chi tiết định dạng Word đính kèm tại: [`docs/Bao_Cao_Lab5_Two_Phase_Commit_2PC.docx`](docs/Bao_Cao_Lab5_Two_Phase_Commit_2PC.docx)
+### 6. Báo cáo thiết kế, Phân tích kỹ thuật & Kết quả kiểm thử
+#### 6.1. Thiết kế Giao thức 2PC & Write-Ahead Logging (WAL)
+- **Máy trạng thái Coordinator (`INIT -> WAIT -> COMMIT/ABORT -> END_TX`):** Ghi log `START_2PC`, `GLOBAL_COMMIT` hoặc `GLOBAL_ABORT` đồng bộ xuống đĩa (`flush()` + `os.fsync()`) **trước** khi gửi bất kỳ gói tin quyết định nào. Bộ kiểm toán `audit_wal_rule()` tự động xác minh thứ tự `WAL:*` luôn đứng trước `SEND:*` trên từng kịch bản.
+- **Định dạng WAL chịu lỗi đĩa (`wal.py`):** Mỗi bản ghi dạng `<crc32>\t<json>\n`; khi khởi động lại sau mất điện (`rebuild()`), bản ghi ghi dở cuối file (*torn tail*) được tự động cắt bỏ an toàn và bản ghi bị sai lệch CRC32 sẽ chặn phục hồi phần dữ liệu hỏng.
+
+#### 6.2. Giới hạn Blocking & Cơ chế phục hồi
+- **Khôi phục In-Doubt (`S5`, `S8`):** Khi Participant sập trong trạng thái `READY` (đã giữ khóa và bỏ phiếu `VOTE_COMMIT`), lúc khởi động lại sẽ hỏi Coordinator hoặc các Participant đồng đẳng (*Cooperative Termination*) để lấy quyết định cuối (`GLOBAL_COMMIT`/`GLOBAL_ABORT`) và giải phóng khóa.
+- **Điểm nghẽn Blocking cố hữu của 2PC (`S9`):** Khi Coordinator chết trong trạng thái `WAIT` đồng thời một Participant đang giữ phiếu (`P1` chết khi đang `READY`) không liên lạc được, các Participant còn lại (`P2, P3`) dù sống vẫn buộc phải giữ khóa và chờ vô hạn (*BLOCKED*) vì không thể chắc chắn `P1` và Coordinator đã chọn Commit hay Abort.
+
+#### 6.3. Kết quả kiểm thử (`run_lab.py` — 85/85 checks PASS, `unittest` 10/10 OK)
+| Nhóm kịch bản | Nội dung kiểm chứng | Trạng thái |
+| :--- | :--- | :---: |
+| **S1 – S2** | `Tx 101` P3 lock conflict (`VOTE_ABORT`) & Commit bền vững qua reboot | `PASS` |
+| **S3 – S6** | Participant crash tại `INIT`, chậm mạng, crash ở `READY` & REDO sau log | `PASS` |
+| **S7 – S9** | Coordinator crash ở `WAIT` (presumed abort), crash ở `COMMIT` & chứng minh Blocking | `PASS` |
+| **S10** | Kiểm thử trực tiếp `fsync`, torn write truncation, CRC32 tamper & WAL audit | `PASS` |
+
+- Log đầy đủ của lần chạy kiểm thử gần nhất: [`twopc-lab/output/run_output.txt`](twopc-lab/output/run_output.txt)
+- Báo cáo chi tiết định dạng Word đính kèm: [`docs/Bao_Cao_Lab5_Two_Phase_Commit_2PC.docx`](docs/Bao_Cao_Lab5_Two_Phase_Commit_2PC.docx)
