@@ -1,0 +1,432 @@
+2PC SIMULATOR - INT1405 Lecture 05 lab | 1 Coordinator + 3 Participants (TCP sockets) | WAL + fsync
+
+====================================================================================================
+SCENARIO S1: Participant votes ABORT (lock conflict) + log recovery   [Tx 101]
+====================================================================================================
+[COORD] Tx 101 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P3] Lock Conflict! -> Log VOTE_ABORT -> Reply VOTE_ABORT
+[COORD] Recv VOTE_ABORT -> Log GLOBAL_ABORT
+[COORD] Multicast GLOBAL_ABORT
+[P1] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
+[P2] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
+[P3] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
+[SYSTEM] Tx 101 Aborted Cleanly.
+  [CHECK PASS] MUST   coordinator decides GLOBAL_ABORT
+  [CHECK PASS] MUST   P1,P2 voted COMMIT then rolled back: WAL = VOTE_COMMIT, GLOBAL_ABORT
+  [CHECK PASS] MUST   P3 WAL = [VOTE_ABORT] (voted ABORT, lock conflict)
+  [CHECK PASS] MUST   coordinator WAL = START_2PC, GLOBAL_ABORT, END_TX
+  [CHECK PASS] MUST   all participants in ABORT, locks of Tx released on P1,P2
+  [CHECK PASS] NEVER  GLOBAL_COMMIT logged anywhere
+  [CHECK PASS] NEVER  any participant applied the writes
+[P3] *** CRASH at power cycle *** (volatile state lost, WAL on disk survives)
+[SYSTEM] Rebooting P3 ...
+[P3] REBOOT -> scan WAL (1 record(s))
+[P3]   Tx 101: VOTE_ABORT in log -> ABORT, nothing to redo
+[P1] *** CRASH at power cycle *** (volatile state lost, WAL on disk survives)
+[SYSTEM] Rebooting P1 ...
+[P1] REBOOT -> scan WAL (2 record(s))
+[P1]   Tx 101: GLOBAL_ABORT in log -> ABORT, nothing to redo
+  [CHECK PASS] MUST   after reboot P3 & P1 recover state ABORT from WAL
+  [CHECK PASS] NEVER  reboot resurrects any committed data
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 12 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=101  START_2PC      
+  COORD.wal : lsn=2  tx=101  GLOBAL_ABORT   
+  COORD.wal : lsn=3  tx=101  END_TX         
+  P1.wal : lsn=1  tx=101  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=101  GLOBAL_ABORT   
+  P2.wal : lsn=1  tx=101  VOTE_COMMIT    {'writes': {'acct_B': 1100}}
+  P2.wal : lsn=2  tx=101  GLOBAL_ABORT   
+  P3.wal : lsn=1  tx=101  VOTE_ABORT     {'reason': 'lock conflict on audit_log held by T_other'}
+
+====================================================================================================
+SCENARIO S2: All vote COMMIT -> GLOBAL_COMMIT + durability restart     [Tx 102]
+====================================================================================================
+[COORD] Tx 102 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[COORD] Recv VOTE_COMMIT from all -> Log GLOBAL_COMMIT
+[COORD] Multicast GLOBAL_COMMIT
+[P1] Recv GLOBAL_COMMIT -> Commit (apply {'acct_A': 900}) -> Reply ACK
+[P2] Recv GLOBAL_COMMIT -> Commit (apply {'acct_B': 1100}) -> Reply ACK
+[P3] Recv GLOBAL_COMMIT -> Commit (apply {'audit_log': 'transfer-102'}) -> Reply ACK
+[SYSTEM] Tx 102 Committed Cleanly.
+  [CHECK PASS] MUST   coordinator decides GLOBAL_COMMIT
+  [CHECK PASS] MUST   P1,P2,P3 WAL = VOTE_COMMIT, GLOBAL_COMMIT
+  [CHECK PASS] MUST   coordinator WAL = START_2PC, GLOBAL_COMMIT, END_TX
+  [CHECK PASS] MUST   writes visible on all 3 nodes, locks released
+  [CHECK PASS] MUST   every WAL append was fsync'ed (fsync count == record count)
+  [CHECK PASS] NEVER  any participant ends in ABORT
+  -- power-cycling the WHOLE cluster to test durability --
+[P1] *** CRASH at power cycle *** (volatile state lost, WAL on disk survives)
+[SYSTEM] Rebooting P1 ...
+[P1] REBOOT -> scan WAL (2 record(s))
+[P1]   Tx 102: GLOBAL_COMMIT in log -> COMMIT, REDO writes {'acct_A': 900}
+[P2] *** CRASH at power cycle *** (volatile state lost, WAL on disk survives)
+[SYSTEM] Rebooting P2 ...
+[P2] REBOOT -> scan WAL (2 record(s))
+[P2]   Tx 102: GLOBAL_COMMIT in log -> COMMIT, REDO writes {'acct_B': 1100}
+[P3] *** CRASH at power cycle *** (volatile state lost, WAL on disk survives)
+[SYSTEM] Rebooting P3 ...
+[P3] REBOOT -> scan WAL (2 record(s))
+[P3]   Tx 102: GLOBAL_COMMIT in log -> COMMIT, REDO writes {'audit_log': 'transfer-102'}
+[COORD] *** CRASH at power cycle *** (volatile state lost, WAL on disk survives)
+[SYSTEM] Rebooting COORD ...
+[COORD] REBOOT -> scan WAL (3 record(s))
+[COORD]   Tx 102: END_TX in log -> finished, nothing to do
+  [CHECK PASS] MUST   after full restart, data REDOne from WAL on all nodes (Durable)
+  [CHECK PASS] MUST   restarted coordinator sees END_TX and does nothing (WAL unchanged, no re-transmit)
+  [CHECK PASS] NEVER  restarted participants query anybody for a finished tx
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 12 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=102  START_2PC      
+  COORD.wal : lsn=2  tx=102  GLOBAL_COMMIT  
+  COORD.wal : lsn=3  tx=102  END_TX         
+  P1.wal : lsn=1  tx=102  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=102  GLOBAL_COMMIT  
+  P2.wal : lsn=1  tx=102  VOTE_COMMIT    {'writes': {'acct_B': 1100}}
+  P2.wal : lsn=2  tx=102  GLOBAL_COMMIT  
+  P3.wal : lsn=1  tx=102  VOTE_COMMIT    {'writes': {'audit_log': 'transfer-102'}}
+  P3.wal : lsn=2  tx=102  GLOBAL_COMMIT  
+
+====================================================================================================
+SCENARIO S3: Participant crashes in INIT (before voting)               [Tx 103]
+====================================================================================================
+[COORD] Tx 103 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] *** CRASH at P_INIT_BEFORE_VOTE *** (volatile state lost, WAL on disk survives)
+[COORD] No vote from P2 (connection closed) -> treated as VOTE_ABORT
+[P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[COORD] Vote missing (timeout/crash) -> Log GLOBAL_ABORT
+[COORD] Multicast GLOBAL_ABORT
+[P1] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
+[COORD] P2 did not ACK (unreachable) -> will keep re-transmitting GLOBAL_ABORT
+[P3] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
+  [CHECK PASS] MUST   coordinator decides GLOBAL_ABORT (missing vote treated as abort)
+  [CHECK PASS] MUST   P2 WAL has NO record for Tx (crashed in INIT)
+  [CHECK PASS] MUST   P1,P3 (voted COMMIT) rolled back to ABORT
+  [CHECK PASS] NEVER  coordinator logs END_TX while P2 has not ACKed
+[SYSTEM] Rebooting P2 ...
+[P2] REBOOT -> WAL empty: no record for any tx (all tx in INIT)
+  [CHECK PASS] MUST   reboot: P2 finds no log entry -> tx is INIT
+[P2] Recv GLOBAL_ABORT -> Rollback -> Reply ACK (was INIT: never voted)
+[COORD] Re-transmit GLOBAL_ABORT -> P2: ACK
+[SYSTEM] Tx 103 Aborted Cleanly.
+  [CHECK PASS] MUST   coordinator re-transmit reaches P2 -> local ABORT + END_TX logged
+  [CHECK PASS] NEVER  P2 ever voted COMMIT / applied writes
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 12 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=103  START_2PC      
+  COORD.wal : lsn=2  tx=103  GLOBAL_ABORT   
+  COORD.wal : lsn=3  tx=103  END_TX         
+  P1.wal : lsn=1  tx=103  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=103  GLOBAL_ABORT   
+  P2.wal : lsn=1  tx=103  GLOBAL_ABORT   
+  P3.wal : lsn=1  tx=103  VOTE_COMMIT    {'writes': {'audit_log': 'transfer-103'}}
+  P3.wal : lsn=2  tx=103  GLOBAL_ABORT   
+
+====================================================================================================
+SCENARIO S4: Participant too slow: timing failure -> timeout           [Tx 104]
+====================================================================================================
+[COORD] Tx 104 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] (injected) slow node: delaying vote reply by 1.6s
+[COORD] No vote from P2 (timeout) -> treated as VOTE_ABORT
+[P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[COORD] Vote missing (timeout/crash) -> Log GLOBAL_ABORT
+[COORD] Multicast GLOBAL_ABORT
+[P1] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
+[P2] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
+[P3] Recv GLOBAL_ABORT -> Rollback -> Reply ACK
+[SYSTEM] Tx 104 Aborted Cleanly.
+  [CHECK PASS] MUST   coordinator times out on P2 and decides GLOBAL_ABORT
+  [CHECK PASS] MUST   late P2 (already READY) is rolled back by GLOBAL_ABORT: WAL = VOTE_COMMIT, GLOBAL_ABORT
+  [CHECK PASS] MUST   all participants ABORT, coordinator END_TX
+  [CHECK PASS] NEVER  the late VOTE_COMMIT flips the decision to COMMIT
+  [CHECK PASS] NEVER  any node applied the writes
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 12 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=104  START_2PC      
+  COORD.wal : lsn=2  tx=104  GLOBAL_ABORT   
+  COORD.wal : lsn=3  tx=104  END_TX         
+  P1.wal : lsn=1  tx=104  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=104  GLOBAL_ABORT   
+  P2.wal : lsn=1  tx=104  VOTE_COMMIT    {'writes': {'acct_B': 1100}}
+  P2.wal : lsn=2  tx=104  GLOBAL_ABORT   
+  P3.wal : lsn=1  tx=104  VOTE_COMMIT    {'writes': {'audit_log': 'transfer-104'}}
+  P3.wal : lsn=2  tx=104  GLOBAL_ABORT   
+
+====================================================================================================
+SCENARIO S5: Participant crashes in READY, in-doubt recovery           [Tx 105]
+====================================================================================================
+[COORD] Tx 105 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] *** CRASH at P_READY_AFTER_REPLY *** (volatile state lost, WAL on disk survives)
+[P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[COORD] Recv VOTE_COMMIT from all -> Log GLOBAL_COMMIT
+[COORD] Multicast GLOBAL_COMMIT
+[P1] Recv GLOBAL_COMMIT -> Commit (apply {'acct_A': 900}) -> Reply ACK
+[COORD] P2 did not ACK (unreachable) -> will keep re-transmitting GLOBAL_COMMIT
+[P3] Recv GLOBAL_COMMIT -> Commit (apply {'audit_log': 'transfer-105'}) -> Reply ACK
+  [CHECK PASS] MUST   coordinator received all votes and decides GLOBAL_COMMIT
+  [CHECK PASS] MUST   P1,P3 committed
+  [CHECK PASS] MUST   P2 WAL = [VOTE_COMMIT] only (crashed in READY, in-doubt)
+  [CHECK PASS] NEVER  coordinator logs END_TX before P2 ACKs
+[SYSTEM] Rebooting P2 ...
+[P2] REBOOT -> scan WAL (1 record(s))
+[P2]   Tx 105: VOTE_COMMIT in log, no decision -> READY (in-doubt), locks re-acquired
+[P2] Tx 105 in READY without decision -> termination protocol: ask COORD, then peers
+  [CHECK PASS] MUST   reboot: P2 is READY (in-doubt) with its locks re-acquired
+[COORD] Participant P2 asks about Tx 105 -> reply COMMIT
+[P2] Learned COMMIT from COORD -> Log GLOBAL_COMMIT -> Commit (apply {'acct_B': 1100})
+[P2] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_COMMIT -> P2: ACK
+[SYSTEM] Tx 105 Committed Cleanly.
+  [CHECK PASS] MUST   P2 learns GLOBAL_COMMIT (from coordinator) and commits; END_TX logged
+  [CHECK PASS] MUST   atomicity: tx committed on ALL 3 nodes
+  [CHECK PASS] NEVER  P2 unilaterally aborted its in-doubt tx
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 13 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=105  START_2PC      
+  COORD.wal : lsn=2  tx=105  GLOBAL_COMMIT  
+  COORD.wal : lsn=3  tx=105  END_TX         
+  P1.wal : lsn=1  tx=105  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=105  GLOBAL_COMMIT  
+  P2.wal : lsn=1  tx=105  VOTE_COMMIT    {'writes': {'acct_B': 1100}}
+  P2.wal : lsn=2  tx=105  GLOBAL_COMMIT  
+  P3.wal : lsn=1  tx=105  VOTE_COMMIT    {'writes': {'audit_log': 'transfer-105'}}
+  P3.wal : lsn=2  tx=105  GLOBAL_COMMIT  
+
+====================================================================================================
+SCENARIO S6: Participant crashes after logging decision -> REDO        [Tx 106]
+====================================================================================================
+[COORD] Tx 106 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[COORD] Recv VOTE_COMMIT from all -> Log GLOBAL_COMMIT
+[COORD] Multicast GLOBAL_COMMIT
+[P1] Recv GLOBAL_COMMIT -> Commit (apply {'acct_A': 900}) -> Reply ACK
+[P2] *** CRASH at P_AFTER_DECISION_LOGGED *** (volatile state lost, WAL on disk survives)
+[COORD] P2 did not ACK (connection closed) -> will keep re-transmitting GLOBAL_COMMIT
+[P3] Recv GLOBAL_COMMIT -> Commit (apply {'audit_log': 'transfer-106'}) -> Reply ACK
+  [CHECK PASS] MUST   coordinator decides GLOBAL_COMMIT
+  [CHECK PASS] MUST   P2 WAL = VOTE_COMMIT, GLOBAL_COMMIT (decision durable)
+  [CHECK PASS] NEVER  P2 applied the writes before the crash
+[SYSTEM] Rebooting P2 ...
+[P2] REBOOT -> scan WAL (2 record(s))
+[P2]   Tx 106: GLOBAL_COMMIT in log -> COMMIT, REDO writes {'acct_B': 1100}
+  [CHECK PASS] MUST   reboot: REDO applies the writes from WAL (no network needed)
+[P2] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_COMMIT -> P2: ACK
+[SYSTEM] Tx 106 Committed Cleanly.
+  [CHECK PASS] MUST   coordinator re-transmit gets ACK -> END_TX; tx committed everywhere
+  [CHECK PASS] NEVER  P2 runs the termination protocol (decision was already in its own log)
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 13 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=106  START_2PC      
+  COORD.wal : lsn=2  tx=106  GLOBAL_COMMIT  
+  COORD.wal : lsn=3  tx=106  END_TX         
+  P1.wal : lsn=1  tx=106  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=106  GLOBAL_COMMIT  
+  P2.wal : lsn=1  tx=106  VOTE_COMMIT    {'writes': {'acct_B': 1100}}
+  P2.wal : lsn=2  tx=106  GLOBAL_COMMIT  
+  P3.wal : lsn=1  tx=106  VOTE_COMMIT    {'writes': {'audit_log': 'transfer-106'}}
+  P3.wal : lsn=2  tx=106  GLOBAL_COMMIT  
+
+====================================================================================================
+SCENARIO S7: Coordinator crashes in WAIT -> BLOCKED -> presumed abort  [Tx 107]
+====================================================================================================
+[COORD] Tx 107 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[COORD] *** CRASH at C_WAIT_BEFORE_DECISION *** (volatile state lost, WAL on disk survives)
+  [CHECK PASS] MUST   coordinator crashed in WAIT
+  [CHECK PASS] MUST   coordinator WAL = [START_2PC] (no decision logged)
+[P1] Tx 107 in READY without decision -> termination protocol: ask COORD, then peers
+[P1] BLOCKED Tx 107 [COORD=unreachable, P2=READY, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+[P2] Tx 107 in READY without decision -> termination protocol: ask COORD, then peers
+[P2] BLOCKED Tx 107 [COORD=unreachable, P1=READY, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+[P3] Tx 107 in READY without decision -> termination protocol: ask COORD, then peers
+[P3] BLOCKED Tx 107 [COORD=unreachable, P1=READY, P2=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+  [CHECK PASS] MUST   P1,P2,P3 are all BLOCKED in READY (COORD unreachable, peers READY)
+  [CHECK PASS] NEVER  any participant decides alone while blocked (unsafe)
+  [CHECK PASS] MUST   blocked participants still hold their locks
+[P1] Lock Conflict! -> Log VOTE_ABORT -> Reply VOTE_ABORT
+  [CHECK PASS] MUST   a NEW tx 177 touching acct_A is refused (lock conflict) -> cost of blocking
+[SYSTEM] Rebooting COORD ...
+[COORD] REBOOT -> scan WAL (1 record(s))
+[COORD]   Tx 107: START_2PC found but no decision -> Log GLOBAL_ABORT (safe: nobody learned a decision)
+[COORD] Participant P1 asks about Tx 107 -> reply ABORT
+[COORD] Participant P2 asks about Tx 107 -> reply ABORT
+[P1] Learned ABORT from COORD -> Log GLOBAL_ABORT -> Rollback
+[P2] Learned ABORT from COORD -> Log GLOBAL_ABORT -> Rollback
+[COORD] Participant P3 asks about Tx 107 -> reply ABORT
+[P3] Learned ABORT from COORD -> Log GLOBAL_ABORT -> Rollback
+[P1] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_ABORT -> P1: ACK
+[P2] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_ABORT -> P2: ACK
+[P3] Recv GLOBAL_ABORT (already ABORT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_ABORT -> P3: ACK
+[SYSTEM] Tx 107 Aborted Cleanly.
+  [CHECK PASS] MUST   reboot: coordinator logs GLOBAL_ABORT (presumed abort) and notifies everybody
+  [CHECK PASS] MUST   coordinator WAL = START_2PC, GLOBAL_ABORT, END_TX
+  [CHECK PASS] MUST   locks released, nothing committed
+  [CHECK PASS] NEVER  any participant ever applied the writes
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 13 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=107  START_2PC      
+  COORD.wal : lsn=2  tx=107  GLOBAL_ABORT   {'reason': 'coordinator crashed in WAIT'}
+  COORD.wal : lsn=3  tx=107  END_TX         
+  P1.wal : lsn=1  tx=107  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=177  VOTE_ABORT     {'reason': 'lock conflict on acct_A held by 107'}
+  P1.wal : lsn=3  tx=107  GLOBAL_ABORT   
+  P2.wal : lsn=1  tx=107  VOTE_COMMIT    {'writes': {'acct_B': 1100}}
+  P2.wal : lsn=2  tx=107  GLOBAL_ABORT   
+  P3.wal : lsn=1  tx=107  VOTE_COMMIT    {'writes': {'audit_log': 'transfer-107'}}
+  P3.wal : lsn=2  tx=107  GLOBAL_ABORT   
+
+====================================================================================================
+SCENARIO S8: Coordinator crashes in COMMIT -> BLOCKED -> re-transmit   [Tx 108]
+====================================================================================================
+[COORD] Tx 108 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[COORD] Recv VOTE_COMMIT from all -> Log GLOBAL_COMMIT
+[COORD] *** CRASH at C_AFTER_DECISION_LOGGED *** (volatile state lost, WAL on disk survives)
+  [CHECK PASS] MUST   coordinator crashed after logging GLOBAL_COMMIT
+  [CHECK PASS] MUST   coordinator WAL = START_2PC, GLOBAL_COMMIT
+[P1] Tx 108 in READY without decision -> termination protocol: ask COORD, then peers
+[P3] Tx 108 in READY without decision -> termination protocol: ask COORD, then peers
+[P2] Tx 108 in READY without decision -> termination protocol: ask COORD, then peers
+[P1] BLOCKED Tx 108 [COORD=unreachable, P2=READY, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+[P2] BLOCKED Tx 108 [COORD=unreachable, P1=READY, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+[P3] BLOCKED Tx 108 [COORD=unreachable, P1=READY, P2=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+  [CHECK PASS] MUST   all 3 participants BLOCKED in READY
+  [CHECK PASS] NEVER  participants ABORT while the coordinator already decided COMMIT (would break atomicity)
+[SYSTEM] Rebooting COORD ...
+[COORD] REBOOT -> scan WAL (2 record(s))
+[COORD]   Tx 108: GLOBAL_COMMIT in log, no END_TX -> re-transmit decision to participants
+[COORD] Participant P1 asks about Tx 108 -> reply COMMIT
+[COORD] Participant P2 asks about Tx 108 -> reply COMMIT
+[COORD] Participant P3 asks about Tx 108 -> reply COMMIT
+[P2] Learned COMMIT from COORD -> Log GLOBAL_COMMIT -> Commit (apply {'acct_B': 1100})
+[P3] Learned COMMIT from COORD -> Log GLOBAL_COMMIT -> Commit (apply {'audit_log': 'transfer-108'})
+[P1] Learned COMMIT from COORD -> Log GLOBAL_COMMIT -> Commit (apply {'acct_A': 900})
+[P1] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_COMMIT -> P1: ACK
+[P2] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_COMMIT -> P2: ACK
+[P3] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_COMMIT -> P3: ACK
+[SYSTEM] Tx 108 Committed Cleanly.
+  [CHECK PASS] MUST   reboot: coordinator re-transmits GLOBAL_COMMIT -> all COMMIT, END_TX
+  [CHECK PASS] MUST   locks released everywhere
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 12 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=108  START_2PC      
+  COORD.wal : lsn=2  tx=108  GLOBAL_COMMIT  
+  COORD.wal : lsn=3  tx=108  END_TX         
+  P1.wal : lsn=1  tx=108  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=108  GLOBAL_COMMIT  
+  P2.wal : lsn=1  tx=108  VOTE_COMMIT    {'writes': {'acct_B': 1100}}
+  P2.wal : lsn=2  tx=108  GLOBAL_COMMIT  
+  P3.wal : lsn=1  tx=108  VOTE_COMMIT    {'writes': {'audit_log': 'transfer-108'}}
+  P3.wal : lsn=2  tx=108  GLOBAL_COMMIT  
+
+====================================================================================================
+SCENARIO S9: 2PC blocking flaw: coordinator + participant both down    [Tx 109]
+====================================================================================================
+[COORD] Tx 109 Started -> Log START_2PC
+[COORD] Multicast VOTE_REQUEST
+[P1] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P2] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[P3] Log VOTE_COMMIT -> Reply VOTE_COMMIT
+[COORD] Recv VOTE_COMMIT from all -> Log GLOBAL_COMMIT
+[COORD] Multicast GLOBAL_COMMIT
+[P1] Recv GLOBAL_COMMIT -> Commit (apply {'acct_A': 900}) -> Reply ACK
+[COORD] *** CRASH at C_AFTER_DECISION_SENT_1 *** (volatile state lost, WAL on disk survives)
+  [CHECK PASS] MUST   coordinator crashed after sending GLOBAL_COMMIT to P1 only
+  [CHECK PASS] MUST   P1 committed (it is the only one that knows the outcome)
+[P1] *** CRASH at simultaneous failure (slide 33) *** (volatile state lost, WAL on disk survives)
+[P2] Tx 109 in READY without decision -> termination protocol: ask COORD, then peers
+[P2] BLOCKED Tx 109 [COORD=unreachable, P1=unreachable, P3=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+[P3] Tx 109 in READY without decision -> termination protocol: ask COORD, then peers
+[P3] BLOCKED Tx 109 [COORD=unreachable, P1=unreachable, P2=READY] -> cannot COMMIT (a down node may have voted ABORT), cannot ABORT (a down node may have committed); locks still held
+  [CHECK PASS] MUST   P2,P3 BLOCKED: COORD unreachable, P1 unreachable, other peer READY
+  [CHECK PASS] MUST   P2,P3 still READY after 1.5s more, holding locks (blocking is indefinite)
+  [CHECK PASS] NEVER  P2/P3 ABORT (P1 may already have committed)
+  [CHECK PASS] NEVER  P2/P3 COMMIT on their own (P1 might have voted ABORT - they cannot know)
+  -- reboot only P1 (coordinator stays DOWN) -> cooperative termination --
+[SYSTEM] Rebooting P1 ...
+[P1] REBOOT -> scan WAL (2 record(s))
+[P1]   Tx 109: GLOBAL_COMMIT in log -> COMMIT, REDO writes {'acct_A': 900}
+  [CHECK PASS] MUST   P1 REDOes COMMIT from its WAL
+[P3] Learned COMMIT from P1 -> Log GLOBAL_COMMIT -> Commit (apply {'audit_log': 'transfer-109'})
+[P2] Learned COMMIT from P1 -> Log GLOBAL_COMMIT -> Commit (apply {'acct_B': 1100})
+  [CHECK PASS] MUST   P2,P3 learn COMMIT from peer P1 and unblock (coordinator still down)
+[SYSTEM] Rebooting COORD ...
+[COORD] REBOOT -> scan WAL (2 record(s))
+[COORD]   Tx 109: GLOBAL_COMMIT in log, no END_TX -> re-transmit decision to participants
+[P1] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_COMMIT -> P1: ACK
+[P2] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_COMMIT -> P2: ACK
+[P3] Recv GLOBAL_COMMIT (already COMMIT) -> Reply ACK
+[COORD] Re-transmit GLOBAL_COMMIT -> P3: ACK
+[SYSTEM] Tx 109 Committed Cleanly.
+  [CHECK PASS] MUST   coordinator reboot: finds GLOBAL_COMMIT without END_TX -> re-transmit -> END_TX
+  [CHECK PASS] MUST   final atomicity: committed on all 3 nodes
+  [CHECK PASS] MUST   WRITE-AHEAD RULE audit: 14 messages checked, every one was preceded by its log record
+  --- WAL dump (stable storage) ---
+  COORD.wal : lsn=1  tx=109  START_2PC      
+  COORD.wal : lsn=2  tx=109  GLOBAL_COMMIT  
+  COORD.wal : lsn=3  tx=109  END_TX         
+  P1.wal : lsn=1  tx=109  VOTE_COMMIT    {'writes': {'acct_A': 900}}
+  P1.wal : lsn=2  tx=109  GLOBAL_COMMIT  
+  P2.wal : lsn=1  tx=109  VOTE_COMMIT    {'writes': {'acct_B': 1100}}
+  P2.wal : lsn=2  tx=109  GLOBAL_COMMIT  
+  P3.wal : lsn=1  tx=109  VOTE_COMMIT    {'writes': {'audit_log': 'transfer-109'}}
+  P3.wal : lsn=2  tx=109  GLOBAL_COMMIT  
+
+====================================================================================================
+SCENARIO S10: WAL unit tests: fsync, torn write, CRC, auditor           [no tx]
+====================================================================================================
+  [CHECK PASS] MUST   3 appends -> 3 fsync calls (synchronous write to stable storage)
+  [CHECK PASS] MUST   torn (half-written) tail record is detected and discarded; 3 good records recovered
+  [CHECK PASS] MUST   log stays appendable after truncation (4 records, LSN continues)
+  [CHECK PASS] MUST   corrupted record (CRC mismatch) stops recovery: only the 1 record before it is trusted
+  [CHECK PASS] MUST   auditor accepts 'log then send'
+  [CHECK PASS] MUST   auditor flags 'send then log' (violation of the Write-Ahead rule)
+
+====================================================================================================
+SUMMARY
+====================================================================================================
+  S1   PASS  10/10 checks   Participant votes ABORT (lock conflict) + log recovery   [Tx 101]
+  S2   PASS  10/10 checks   All vote COMMIT -> GLOBAL_COMMIT + durability restart     [Tx 102]
+  S3   PASS   8/8  checks   Participant crashes in INIT (before voting)               [Tx 103]
+  S4   PASS   6/6  checks   Participant too slow: timing failure -> timeout           [Tx 104]
+  S5   PASS   9/9  checks   Participant crashes in READY, in-doubt recovery           [Tx 105]
+  S6   PASS   7/7  checks   Participant crashes after logging decision -> REDO        [Tx 106]
+  S7   PASS  11/11 checks   Coordinator crashes in WAIT -> BLOCKED -> presumed abort  [Tx 107]
+  S8   PASS   7/7  checks   Coordinator crashes in COMMIT -> BLOCKED -> re-transmit   [Tx 108]
+  S9   PASS  11/11 checks   2PC blocking flaw: coordinator + participant both down    [Tx 109]
+  S10  PASS   6/6  checks   WAL unit tests: fsync, torn write, CRC, auditor           [no tx]
+
+  TOTAL: 85/85 checks passed in 16.9s -> ALL PASS
